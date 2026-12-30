@@ -297,26 +297,48 @@ target_link_libraries(engine-sim-app
 # Simple Edition: command-line checker that loads every engine and simulates
 # engine-builder engines (used by the cloud build).
 if (PIRANHA_ENABLED)
-    add_executable(engine-sim-check
-        tools/engine_check.cpp
+    # Light Edition: makes engine sounds without a window or graphics card.
+    add_library(engine-sound-maker STATIC
         src/engine_builder.cpp
         src/engine_library.cpp
+        src/sound_maker.cpp
         src/sound_studio.cpp
         src/wav_recorder.cpp
 
         include/engine_builder.h
         include/engine_library.h
+        include/sound_maker.h
         include/sound_studio.h
         include/wav_recorder.h
     )
 
-    target_link_libraries(engine-sim-check
+    target_link_libraries(engine-sound-maker
         engine-sim
         engine-sim-script-interpreter
     )
 
-    target_include_directories(engine-sim-check
+    target_include_directories(engine-sound-maker
         PUBLIC dependencies/submodules)
+
+    add_executable(engine-sim-check tools/engine_check.cpp)
+    target_link_libraries(engine-sim-check engine-sound-maker)
+
+    # The light app and the server that lets Claude make sounds
+    add_executable(engine-sounds-app WIN32
+        tools/engine_sounds_app.cpp
+        src/app_settings_store.cpp
+    )
+    target_link_libraries(engine-sounds-app engine-sound-maker)
+
+    FetchContent_Declare(
+        json
+        URL
+        https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz
+    )
+    FetchContent_MakeAvailable(json)
+
+    add_executable(engine-sounds-mcp tools/engine_sounds_mcp.cpp)
+    target_link_libraries(engine-sounds-mcp engine-sound-maker nlohmann_json::nlohmann_json)
 endif (PIRANHA_ENABLED)
 
 if (DTV)

@@ -1,0 +1,21 @@
+{
+  "manifest_version": "0.3",
+  "name": "engine-sounds",
+  "display_name": "Engine Sounds",
+  "version": "1.0.0",
+  "description": "Makes realistic engine sounds as seamless looping WAV files for games.",
+  "author": { "name": "Engine Simulator Simple Edition" },
+  "license": "MIT",
+  "server": {
+    "type": "binary",
+    "entry_point": "engine-sounds-mcp",
+    "mcp_config": {
+      "command": "${__dirname}/engine-sounds-mcp",
+      "args": []
+    }
+  },
+  "tools": [
+    { "name": "make_engine_sound", "description": "Simulates an engine and saves one looping WAV file" }
+  ],
+  "compatibility": { "platforms": ["win32"] }
+}

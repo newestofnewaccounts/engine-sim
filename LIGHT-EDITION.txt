@@ -1,0 +1,38 @@
+ENGINE SOUNDS (Light Edition)
+=============================
+
+Makes engine sounds for games. Small, quick, no 3D graphics.
+
+START IT
+  1. Unzip the whole download.
+  2. Open "Engine Sounds.exe".
+     If Windows shows "Windows protected your PC", click More info, then
+     Run anyway. (The app is not signed by a company.)
+
+MAKE A SOUND
+  1. Pick an engine, or "Build my own engine" at the top of the list.
+  2. Pick a sound. For Cruise, Wide open and Overrun, set the speed too.
+     An engine never goes past its own redline.
+  3. Press Make sound. It is saved and played.
+
+  Sounds are seamless loops: 16-bit, 44.1 kHz, mono WAV files in
+  Music\Engine Sounds. Old files are never replaced.
+
+  The Theme button at the top switches between Windows 7 and Glossy.
+
+LET CLAUDE MAKE SOUNDS (MCP)
+  Claude desktop app: double-click engine-sounds.mcpb and press Install.
+  If that doesn't open Claude, use Settings > Extensions > Advanced settings >
+  Install extension, and pick the file.
+
+  Claude Code in a terminal (use your own folder):
+    claude mcp add --scope user engine-sounds -- "C:\your folder\engine-sounds-mcp.exe"
+
+  Then ask, for example:
+    "Make idle, overrun and wide open sounds at 2000, 4000 and 6000 rpm for
+     the GM LS and save them in C:\MyGame\Sounds"
+
+CREDITS
+  Based on Engine Simulator by AngeTheGreat (MIT licence, see LICENSE.txt).
+  https://github.com/ange-yaghi/engine-sim
+  Uses JSON for Modern C++ by Niels Lohmann (MIT licence).

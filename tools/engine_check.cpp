@@ -1,7 +1,9 @@
 // Simple Edition: automated engine checker used by the cloud build.
 //
 // Run from the packaged "bin" folder:
-//     engine-sim-check.exe [summary.md]
+//     engine-sim-check.exe [summary.md [part parts]]
+// With part (0-based) and parts, runs only that share of the checks, so
+// several copies in separate folders can split the work.
 //
 // 1. Compiles every engine that ships with the app.
 // 2. Generates a range of engine-builder engines, then simulates each one:
@@ -12,19 +14,16 @@
 
 #include "../include/engine_builder.h"
 #include "../include/engine_library.h"
+#include "../include/sound_maker.h"
 #include "../include/sound_studio.h"
 #include "../include/wav_recorder.h"
 
 #include "../include/engine.h"
-#include "../include/exhaust_system.h"
-#include "../include/impulse_response.h"
 #include "../include/simulator.h"
 #include "../include/transmission.h"
 #include "../include/units.h"
 #include "../include/vehicle.h"
-#include "../include/delta.h"
 
-#include "../scripting/include/compiler.h"
 
 #include <chrono>
 #include <cmath>
@@ -41,46 +40,10 @@
 namespace fs = std::filesystem;
 
 namespace {
-    struct LoadResult {
-        Engine *engine = nullptr;
-        Vehicle *vehicle = nullptr;
-        Transmission *transmission = nullptr;
-        std::string error;
-    };
+    using SoundMaker::LoadResult;
 
-    LoadResult loadEngineFile(const std::string &assetsDir, const std::string &relativePath) {
-        LoadResult result;
-
-        std::string error;
-        const std::string session = EngineLibrary::writeSessionScript(
-            assetsDir, relativePath, EngineLibrary::DefaultTheme, &error);
-        if (session.empty()) {
-            result.error = error;
-            return result;
-        }
-
-        *es_script::Compiler::output() = es_script::Compiler::Output();
-
-        es_script::Compiler compiler;
-        compiler.initialize((fs::path(assetsDir) / ".." / "es").string() + "/");
-        const bool compiled = compiler.compile(session.c_str());
-        if (compiled) {
-            const es_script::Compiler::Output output = compiler.execute();
-            result.engine = output.engine;
-            result.vehicle = output.vehicle;
-            result.transmission = output.transmission;
-        }
-        compiler.destroy();
-
-        if (!compiled) {
-            result.error = EngineLibrary::summarizeErrorLog("error_log.log");
-        }
-        else if (result.engine == nullptr) {
-            result.error = "Script ran but did not create an engine";
-        }
-
-        return result;
-    }
+    int checkPart = 0, checkParts = 1, checkCount = 0;
+    bool isMine() { return checkCount++ % checkParts == checkPart; }
 
     struct SimResult {
         bool ok = false;
@@ -96,36 +59,12 @@ namespace {
         std::string problem;
     };
 
-    void loadImpulseResponses(Engine *engine, Simulator *simulator) {
-        for (int i = 0; i < engine->getExhaustSystemCount(); ++i) {
-            ImpulseResponse *response = engine->getExhaustSystem(i)->getImpulseResponse();
-
-            ysWindowsAudioWaveFile waveFile;
-            waveFile.OpenFile(response->getFilename().c_str());
-            waveFile.InitializeInternalBuffer(waveFile.GetSampleCount());
-            waveFile.FillBuffer(0);
-            waveFile.CloseFile();
-
-            simulator->synthesizer().initializeImpulseResponse(
-                reinterpret_cast<const int16_t *>(waveFile.GetBuffer()),
-                waveFile.GetSampleCount(),
-                response->getVolume(),
-                i
-            );
-
-            waveFile.DestroyInternalBuffer();
-        }
-    }
-
     SimResult simulate(const LoadResult &loaded) {
         SimResult r;
         const auto wall0 = std::chrono::steady_clock::now();
 
         Engine *engine = loaded.engine;
-        Simulator *sim = engine->createSimulator(loaded.vehicle, loaded.transmission);
-        engine->calculateDisplacement();
-        sim->setSimulationFrequency((int)engine->getSimulationFrequency());
-        loadImpulseResponses(engine, sim);
+        Simulator *sim = SoundMaker::createSimulator(loaded);
         sim->startAudioRenderingThread();
 
         engine->getIgnitionModule()->m_enabled = true;
@@ -213,10 +152,7 @@ namespace {
     int checkStudio(const LoadResult &loaded, const std::string &label, std::stringstream &report) {
         int failures = 0;
         Engine *engine = loaded.engine;
-        Simulator *sim = engine->createSimulator(loaded.vehicle, loaded.transmission);
-        engine->calculateDisplacement();
-        sim->setSimulationFrequency((int)engine->getSimulationFrequency());
-        loadImpulseResponses(engine, sim);
+        Simulator *sim = SoundMaker::createSimulator(loaded);
         sim->startAudioRenderingThread();
 
         const double redline = units::toRpm(engine->getRedline());
@@ -314,6 +250,73 @@ namespace {
         return failures;
     }
 
+    // Light Edition: every built-in engine must make every sound, at the right
+    // speed, and loop without a click.
+    int checkSoundMaker(const std::string &assetsDir, std::stringstream &report) {
+        int failures = 0;
+
+        // A loop of a pure tone must be cut at a whole number of waves
+        std::vector<int16_t> tone(44100 + SoundMaker::loopPadding());
+        for (size_t i = 0; i < tone.size(); ++i) tone[i] = (int16_t)std::lround(10000 * std::sin(i * 2 * 3.14159265358979 / 441));
+        SoundMaker::makeLoop(&tone, 44100);
+        if (tone.size() < 44100 || tone.size() % 441 != 0) {
+            ++failures;
+            std::cout << "[FAIL] Loop cut of a pure tone: " << tone.size() << " samples" << std::endl;
+        }
+
+        const std::string folder = fs::absolute("../recordings_check").string();
+        report << "\n## Light Edition sounds\n\n| Engine | Sound | Avg rpm | Loudness | Loop jump / biggest step | Time | Result |\n|---|---|---|---|---|---|---|\n";
+
+        for (const EngineEntry &entry : EngineLibrary::scan(assetsDir)) {
+            if (entry.custom || !isMine()) continue; // leftovers of the checks above
+            for (int mode = 1; mode < SoundStudio::ModeCount; ++mode) {
+                SoundMaker::Request request;
+                request.enginePath = entry.relativePath;
+                request.mode = (SoundStudio::Mode)mode;
+                request.rpm = 2500;
+                request.seconds = 1.0;
+                request.folder = folder;
+                request.name = "check";
+
+                const auto wall0 = std::chrono::steady_clock::now();
+                const SoundMaker::Result made = SoundMaker::make(assetsDir, request);
+                const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - wall0).count();
+
+                std::string problem = made.error;
+                double rms = 0;
+                int jump = 0, step = 0;
+                if (problem.empty()) {
+                    const std::string bytes = EngineLibrary::readFile(made.path);
+                    const int16_t *x = reinterpret_cast<const int16_t *>(bytes.data() + 44);
+                    const size_t n = (bytes.size() - 44) / 2;
+                    for (size_t i = 0; i < n; ++i) {
+                        rms += (double)x[i] * x[i] / n;
+                        if (i > 0) step = std::max(step, std::abs(x[i] - x[i - 1]));
+                    }
+                    rms = std::sqrt(rms);
+                    jump = std::abs(x[0] - x[n - 1]);
+
+                    if (rms < 100) problem = "silent";
+                    else if (jump > step) problem = "clicks when looped";
+                    else if (SoundStudio::usesTargetRpm(request.mode) && std::abs(made.averageRpm - 2500) > 75) problem = "wrong rpm";
+                }
+
+                if (!problem.empty()) ++failures;
+                report << "| " << entry.name << " | " << SoundStudio::modeName(request.mode) << " | " << fmt(made.averageRpm)
+                    << " | " << fmt(rms) << " | " << jump << " / " << step << " | " << fmt(wall, 1) << " s | "
+                    << (problem.empty() ? "OK" : "FAILED: " + problem) << " |\n";
+                std::cout << (problem.empty() ? "[ OK ] " : "[FAIL] ") << "Light " << entry.name << " " << SoundStudio::modeName(request.mode)
+                    << " rpm=" << fmt(made.averageRpm) << " rms=" << fmt(rms) << " jump=" << jump << "/" << step
+                    << " wall=" << fmt(wall, 1) << "s " << problem << std::endl;
+            }
+        }
+
+        std::error_code ec;
+        fs::remove_all(folder, ec);
+        report << "\n**Light Edition failures: " << failures << "**\n";
+        return failures;
+    }
+
     std::string fmt(double v, int p) {
         std::ostringstream ss;
         ss << std::fixed << std::setprecision(p) << v;
@@ -323,6 +326,10 @@ namespace {
 
 int main(int argc, char **argv) {
     const std::string summaryPath = (argc > 1) ? argv[1] : "";
+    if (argc > 3) {
+        checkPart = std::atoi(argv[2]);
+        checkParts = std::max(1, std::atoi(argv[3]));
+    }
     const std::string assetsDir = fs::absolute("../assets").string();
 
     std::stringstream report;
@@ -332,8 +339,8 @@ int main(int argc, char **argv) {
     report << "## Built-in engines\n\n| Engine | File | Result |\n|---|---|---|\n";
     const std::vector<EngineEntry> builtIn = EngineLibrary::scan(assetsDir);
     for (const EngineEntry &entry : builtIn) {
-        if (entry.custom) continue;
-        const LoadResult loaded = loadEngineFile(assetsDir, entry.relativePath);
+        if (entry.custom || !isMine()) continue;
+        const LoadResult loaded = SoundMaker::loadEngine(assetsDir, entry.relativePath);
         const bool ok = loaded.engine != nullptr;
         report << "| " << entry.name << " | `" << entry.relativePath << "` | "
             << (ok ? "loads" : "FAILED: " + loaded.error) << " |\n";
@@ -393,6 +400,7 @@ int main(int argc, char **argv) {
     report << "\n## Engine builder\n\n| Engine | Settings | Result | Idle rpm (min-max) | Max rpm | Audio rms idle / full | Crank / after-start max rpm | Time |\n|---|---|---|---|---|---|---|---|\n";
 
     for (const S &config : configs) {
+        if (!isMine()) continue;
         S s = config;
         EngineBuilder::sanitize(&s);
 
@@ -400,7 +408,7 @@ int main(int argc, char **argv) {
         std::string error;
         const std::string rel = EngineLibrary::saveCustomEngine(assetsDir, "check_" + EngineBuilder::fileStem(s), script, &error);
 
-        const LoadResult loaded = loadEngineFile(assetsDir, rel);
+        const LoadResult loaded = SoundMaker::loadEngine(assetsDir, rel);
         const std::string settings = EngineBuilder::serialize(s).substr(18);
 
         if (loaded.engine == nullptr) {
@@ -433,20 +441,24 @@ int main(int argc, char **argv) {
 
     // 3. Sound Studio modes + WAV recording
     int studioFailures = 0;
-    {
-        const LoadResult ls = loadEngineFile(assetsDir, "engines/atg-video-2/07_gm_ls.mr");
+    if (isMine()) {
+        const LoadResult ls = SoundMaker::loadEngine(assetsDir, "engines/atg-video-2/07_gm_ls.mr");
         if (ls.engine != nullptr) studioFailures += checkStudio(ls, "GM LS", report);
         else { ++studioFailures; report << "\nCould not load GM LS for the Sound Studio check\n"; }
-
+    }
+    if (isMine()) {
         S v8;
         v8.layout = S::Layout::V; v8.cylinders = 8; v8.displacementLiters = 5.0; v8.redlineRpm = 7000;
         const std::string rel = EngineLibrary::saveCustomEngine(assetsDir, "check_studio_v8", EngineBuilder::generateScript(v8), nullptr);
-        const LoadResult custom = loadEngineFile(assetsDir, rel);
+        const LoadResult custom = SoundMaker::loadEngine(assetsDir, rel);
         if (custom.engine != nullptr) studioFailures += checkStudio(custom, "Custom V8", report);
         else { ++studioFailures; report << "\nCould not load the custom V8 for the Sound Studio check\n"; }
     }
     report << "\n**Sound Studio failures: " << studioFailures << "**\n";
     failures += studioFailures;
+
+    // 4. Light Edition
+    failures += checkSoundMaker(assetsDir, report);
 
     // The generated sample of the default engine, for reading in the log
     std::cout << "\n----- Sample generated script (default settings) -----\n"
