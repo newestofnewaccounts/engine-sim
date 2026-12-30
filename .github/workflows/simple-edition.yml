@@ -197,20 +197,7 @@ jobs:
         id: check
         continue-on-error: true
         shell: pwsh
-        run: |
-          $bin = "package\$env:PACKAGE\bin"
-          Copy-Item build\Release\engine-sim-check.exe $bin
-          Push-Location $bin
-          try {
-            .\engine-sim-check.exe "$env:GITHUB_STEP_SUMMARY" | Tee-Object -FilePath "$env:RUNNER_TEMP\engine-check.txt"
-            $code = $LASTEXITCODE
-          }
-          finally {
-            Pop-Location
-            Remove-Item "$bin\engine-sim-check.exe" -ErrorAction SilentlyContinue
-            Remove-Item "$bin\error_log.log" -ErrorAction SilentlyContinue
-          }
-          exit $code
+        run: ./tools/check_engines.ps1
 
       - name: Check Claude connection
         continue-on-error: true
